@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+
+# Credentials — NEVER commit these
+.env
+fyers_token.txt
+
+# Auto-generated runtime files
+trade_journal.csv
+open_positions.json
+open_positions.json.tmp
+logs/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
