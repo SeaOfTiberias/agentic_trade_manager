@@ -43,6 +43,14 @@ from trade_agent import load_positions
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 CORS(app)   # Allow browser JS to call the same-origin API
 
+@app.after_request
+def no_cache(response):
+    """Prevent browsers caching API responses — always fetch fresh data."""
+    if request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
 # Global state (set in main() before server starts)
 _fyers = None
 _dry_run = False
