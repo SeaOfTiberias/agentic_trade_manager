@@ -1,0 +1,114 @@
+# Watchlist-Driven Pre-market Orders
+
+## Problem
+
+[run_premarket_pass()](file:///d:/Exodus1414_staging/agentic_trade_manager/orchestrator.py#309-381) currently reads from `scanner_signals.json`, which already has
+pre-computed box levels. The user wants a simpler plain-text watchlist (`watchlist.txt`)
+from which the system should:
+1. Read each symbol name
+2. **Fetch 60 days of daily OHLCV** from Fyers `history()` API
+3. **Run [detect_darvas_box()](file:///d:/Exodus1414_staging/agentic_trade_manager/darvas_engine.py#114-177)** to compute box_top, box_bottom
+4. **Run [generate_signal()](file:///d:/Exodus1414_staging/agentic_trade_manager/darvas_engine.py#193-266)** to get entry_price, SL, quantity
+5. If signal is `APPROACHING` → place `PRE_MARKET_LIMIT` order
+
+## How Entry Price is Determined
+
+The entry price is **computed automatically** from live Fyers data — no manual input needed:
+
+```
+box_top     = highest confirmed high in last 20 days that held for 3+ days
+box_bottom  = lowest low after box_top was set
+entry_price = box_top * (1 + BREAKOUT_BUFFER_PCT)  # = box_top + 0.2%
+initial_SL  = box_bottom * (1 - INITIAL_SL_BUFFER) # = box_bottom − 0.5%
+quantity    = MAX_RISK_RUPEES / (entry - SL)        # 2% risk rule
+```
+
+The stock only gets an order if `current_price >= box_top * 0.98` (within 2% of box top,
+i.e. `signal_type == "APPROACHING"`). Extended stocks (>3% above entry) are automatically
+rejected by the existing extension guard.
+
+## watchlist.txt Format
+
+```
+# One symbol per line. Lines starting with # are comments.
+# Optional exchange prefix (default: NSE)
+GLENMARK
+SUNDARMFIN
+BSE:RELIANCE     ← exchange override (rare, most are NSE)
+TATAMOTORS
+```
+
+---
+
+## Proposed Changes
+
+### watchlist.txt (project root)
+
+#### [NEW] watchlist.txt
+
+Sample file created in the project root. User edits this daily after reviewing
+TradingView / Darvas report.
+
+---
+
+### orchestrator.py
+
+#### [MODIFY] [orchestrator.py](file:///d:/Exodus1414_staging/agentic_trade_manager/orchestrator.py)
+
+**1. Add `WATCHLIST_FILE = "watchlist.txt"` constant** (alongside `SCANNER_OUTPUT_FILE`).
+
+**2. Add `fetch_ohlcv(fyers, symbol, exchange, days=60)`** — calls `fyers.history()`,
+parses the candles list into a pandas DataFrame with columns
+`[date, open, high, low, close, volume]`. Returns `None` on error.
+
+**3. Add `load_watchlist()`** — reads `watchlist.txt`, strips comments and blank lines,
+returns list of [(symbol, exchange)](file:///d:/Exodus1414_staging/agentic_trade_manager/trade_agent.py#658-688) tuples.
+
+**4. Update [run_premarket_pass()](file:///d:/Exodus1414_staging/agentic_trade_manager/orchestrator.py#309-381)** — new logic:
+
+```
+if watchlist.txt exists:
+    for each (symbol, exchange) in load_watchlist():
+        df = fetch_ohlcv(fyers, symbol, exchange)
+        box = detect_darvas_box(symbol, df)
+        ltp = get_ltp(fyers, symbol)
+        signal = generate_signal(symbol, exchange, box, ltp)
+        if signal and signal.signal_type == "APPROACHING":
+            signal.order_mode = "PRE_MARKET_LIMIT"
+            spawn_agent(...)
+else:
+    # fall back to existing scanner_signals.json behaviour
+    (existing logic)
+```
+
+> [!IMPORTANT]
+> The [detect_darvas_box()](file:///d:/Exodus1414_staging/agentic_trade_manager/darvas_engine.py#114-177) and [generate_signal()](file:///d:/Exodus1414_staging/agentic_trade_manager/darvas_engine.py#193-266) functions are already in
+> [darvas_engine.py](file:///d:/Exodus1414_staging/agentic_trade_manager/darvas_engine.py) — no changes needed there. We only add new code to [orchestrator.py](file:///d:/Exodus1414_staging/agentic_trade_manager/orchestrator.py).
+
+---
+
+## Verification Plan
+
+### Automated
+```
+python test_watchlist_pass.py --dry-run
+```
+Smoke test that:
+1. Creates a temporary `watchlist.txt` with 2 symbols
+2. Mocks `fyers.history()` to return realistic candle data
+3. Verifies [detect_darvas_box()](file:///d:/Exodus1414_staging/agentic_trade_manager/darvas_engine.py#114-177) produces a valid box and [generate_signal()](file:///d:/Exodus1414_staging/agentic_trade_manager/darvas_engine.py#193-266) returns APPROACHING
+4. Verifies [place_buy_order](file:///d:/Exodus1414_staging/agentic_trade_manager/trade_agent.py#135-209) would be called with `offlineOrder=True`
+
+### Manual (dry-run)
+After market close with a real Fyers token:
+```
+python orchestrator.py --premarket --dry-run
+```
+Expected output per watchlist stock:
+```
+[GLENMARK] Fetching 60d OHLCV from Fyers...
+[GLENMARK] Box: Rs.2100 -> Rs.1900  (10.5%)
+[GLENMARK] Signal: APPROACHING | Entry: Rs.2104 | SL: Rs.1891
+  Order mode: PRE_MARKET_LIMIT
+  🌙 PRE-MARKET LIMIT order: GLENMARK x47 @ Rs.2104 [offlineOrder=True]
+```

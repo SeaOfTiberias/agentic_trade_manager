@@ -18,7 +18,8 @@ from config import (
     BOX_LOOKBACK_DAYS, MIN_BOX_HEIGHT_PCT, MAX_BOX_HEIGHT_PCT,
     BREAKOUT_BUFFER_PCT, MAX_BREAKOUT_EXTENSION_PCT,
     TRAIL_PCT, INITIAL_SL_BUFFER,
-    TOTAL_CAPITAL, MAX_RISK_PER_TRADE, MAX_CAPITAL_PER_TRADE
+    TOTAL_CAPITAL, MAX_RISK_PER_TRADE, MAX_CAPITAL_PER_TRADE,
+    USE_STOP_LIMIT, OFFLINE_ORDER_CUTOFF
 )
 
 
@@ -55,6 +56,10 @@ class TradeSignal:
     risk_pct: float
     trail_sl: float           # initial trailing SL = entry * (1 - TRAIL_PCT)
     timestamp: str = field(default_factory=lambda: datetime.now().isoformat())
+    order_mode: str = "LIMIT"
+    # "LIMIT"          → plain limit buy at entry_price (existing behaviour)
+    # "STOP_LIMIT"     → stop-limit: triggered at entry_price, limit ceiling above
+    # "PRE_MARKET_LIMIT" → offline limit: placed after hours, fills at next open
 
     def to_dict(self):
         return self.__dict__
@@ -173,16 +178,16 @@ def detect_darvas_box(symbol: str, price_data: pd.DataFrame) -> DarvasBox:
 
 # ── Signal Generation ────────────────────────────────────────────────────────
 
-def _tick_round(price: float, tick: float = 0.1) -> float:
+def _tick_round(price: float, tick: float = 0.5) -> float:
     """Round price to the nearest exchange tick size.
 
-    Default is 0.1 — valid for ALL NSE equities:
-      - 0.1-tick stocks  : required (e.g. DATAPATTNS)
-      - 0.05-tick stocks : 0.1 is still a legal price (2 × 0.05)
-    Max rounding error is ±5 paise, which is negligible for order placement.
+    Default is 0.5 — safe for ALL NSE equity tick classes:
+      - 0.05-tick stocks : 0.5 is a valid price (10 × 0.05)   e.g. most mid-caps
+      - 0.1-tick stocks  : 0.5 is a valid price (5 × 0.1)     e.g. DATAPATTNS
+      - 0.5-tick stocks  : exactly correct                     e.g. KEI, ADANIENT
+    Max rounding error is ±0.25 Rs — negligible for order placement.
     """
-    # Multiply by 10 to work in integer paise-tenths, avoiding float drift.
-    return round(price * 10) / 10
+    return round(round(price / tick) * tick, 2)
 
 
 def generate_signal(symbol: str, exchange: str,

@@ -1,0 +1,834 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Darvas | Pre-Market Order Desk</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    /* ── Design Tokens ───────────────────────────────────────── */
+    :root {
+      --bg:        #0d0f14;
+      --surface:   #13151c;
+      --surface2:  #1a1d28;
+      --border:    rgba(255,255,255,0.07);
+      --accent:    #4f7cff;
+      --accent2:   #7c3aed;
+      --green:     #22c55e;
+      --red:       #ef4444;
+      --amber:     #f59e0b;
+      --muted:     #6b7280;
+      --text:      #e8eaf0;
+      --text2:     #9ca3af;
+      --radius:    12px;
+      --radius-sm: 7px;
+    }
+
+    /* ── Reset & Base ─────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { font-size: 14px; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Inter', system-ui, sans-serif;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+    a { color: inherit; text-decoration: none; }
+
+    /* ── Scrollbar ────────────────────────────────────────────── */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: var(--bg); }
+    ::-webkit-scrollbar-thumb { background: var(--surface2); border-radius: 4px; }
+
+    /* ── Layout ───────────────────────────────────────────────── */
+    .wrapper { max-width: 1340px; margin: 0 auto; padding: 0 20px 60px; }
+
+    /* ── Header ───────────────────────────────────────────────── */
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 18px 24px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      backdrop-filter: blur(12px);
+    }
+    .logo {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .logo-icon {
+      width: 36px; height: 36px;
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+      border-radius: 8px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 18px;
+    }
+    .logo-text { font-size: 1.05rem; font-weight: 700; letter-spacing: -0.3px; }
+    .logo-sub { font-size: 0.72rem; color: var(--muted); font-weight: 400; }
+
+    .header-right { display: flex; align-items: center; gap: 12px; }
+    .badge {
+      padding: 3px 10px;
+      border-radius: 20px;
+      font-size: 0.7rem;
+      font-weight: 600;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+    }
+    .badge-live   { background: rgba(34,197,94,.15);  color: var(--green); border: 1px solid rgba(34,197,94,.25); }
+    .badge-dry    { background: rgba(245,158,11,.15); color: var(--amber); border: 1px solid rgba(245,158,11,.25); }
+    .badge-scan   { background: rgba(79,124,255,.12); color: #818cf8;      border: 1px solid rgba(79,124,255,.2); }
+
+    #clock { font-family: 'JetBrains Mono', monospace; font-size: 0.8rem; color: var(--muted); }
+
+    /* ── Section headers ──────────────────────────────────────── */
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin: 28px 0 14px;
+    }
+    .section-title {
+      font-size: 0.85rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: var(--text2);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .section-title::before {
+      content: '';
+      display: block;
+      width: 3px;
+      height: 15px;
+      border-radius: 2px;
+      background: linear-gradient(180deg, var(--accent), var(--accent2));
+    }
+
+    /* ── Buttons ──────────────────────────────────────────────── */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 18px;
+      border-radius: var(--radius-sm);
+      border: none;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.18s;
+      font-family: inherit;
+      letter-spacing: 0.1px;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+      color: #fff;
+      box-shadow: 0 4px 18px rgba(79,124,255,.35);
+    }
+    .btn-primary:hover:not(:disabled) {
+      transform: translateY(-1px);
+      box-shadow: 0 6px 24px rgba(79,124,255,.45);
+    }
+    .btn-primary:disabled {
+      opacity: 0.38;
+      cursor: not-allowed;
+      transform: none;
+      box-shadow: none;
+    }
+    .btn-ghost {
+      background: var(--surface2);
+      color: var(--text2);
+      border: 1px solid var(--border);
+    }
+    .btn-ghost:hover { background: #21253a; color: var(--text); }
+
+    /* ── Card ─────────────────────────────────────────────────── */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    /* ── KPI row ──────────────────────────────────────────────── */
+    .kpi-row { display: flex; gap: 12px; margin: 20px 0; flex-wrap: wrap; }
+    .kpi {
+      flex: 1;
+      min-width: 130px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 14px 18px;
+    }
+    .kpi-label { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); margin-bottom: 6px; }
+    .kpi-value { font-size: 1.35rem; font-weight: 700; font-family: 'JetBrains Mono', monospace; }
+    .kpi-value.green { color: var(--green); }
+    .kpi-value.amber { color: var(--amber); }
+    .kpi-value.blue  { color: #818cf8; }
+
+    /* ── Candidates table ─────────────────────────────────────── */
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.82rem;
+    }
+    thead tr {
+      background: var(--surface2);
+      border-bottom: 1px solid var(--border);
+    }
+    thead th {
+      padding: 10px 14px;
+      text-align: left;
+      font-weight: 600;
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--text2);
+      white-space: nowrap;
+    }
+    thead th:first-child { width: 44px; text-align: center; }
+    tbody tr {
+      border-bottom: 1px solid var(--border);
+      transition: background 0.12s;
+    }
+    tbody tr:last-child { border-bottom: none; }
+    tbody tr:hover     { background: rgba(255,255,255,0.025); }
+    tbody tr.selected  { background: rgba(79,124,255,0.07); border-color: rgba(79,124,255,0.15); }
+    td {
+      padding: 11px 14px;
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+    td:first-child { text-align: center; }
+
+    .symbol-cell { font-weight: 700; font-size: 0.9rem; letter-spacing: 0.3px; }
+    .mono { font-family: 'JetBrains Mono', monospace; }
+
+    /* tier badge */
+    .tier { padding: 2px 8px; border-radius: 12px; font-size: 0.65rem; font-weight: 700; letter-spacing: 0.4px; }
+    .tier-hot  { background: rgba(239,68,68,.15);  color: #f87171; border: 1px solid rgba(239,68,68,.25); }
+    .tier-warm { background: rgba(245,158,11,.15); color: var(--amber); border: 1px solid rgba(245,158,11,.25); }
+    .tier-cool { background: rgba(99,102,241,.15); color: #a5b4fc; border: 1px solid rgba(99,102,241,.25); }
+    .tier-none { background: var(--surface2); color: var(--muted); border: 1px solid var(--border); }
+
+    /* qty input */
+    .qty-input {
+      width: 72px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text);
+      padding: 5px 8px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.82rem;
+      text-align: right;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .qty-input:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(79,124,255,.2);
+    }
+
+    /* custom checkbox */
+    .cb-wrap { display: flex; justify-content: center; }
+    .cb-wrap input[type=checkbox] {
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      border: 2px solid var(--border);
+      border-radius: 5px;
+      cursor: pointer;
+      transition: all 0.15s;
+      background: var(--bg);
+      position: relative;
+    }
+    .cb-wrap input[type=checkbox]:checked {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+    .cb-wrap input[type=checkbox]:checked::after {
+      content: '✓';
+      position: absolute;
+      top: -1px; left: 2px;
+      font-size: 12px;
+      color: #fff;
+      font-weight: 700;
+    }
+
+    /* risk color coding */
+    .risk-ok   { color: var(--green); }
+    .risk-warn { color: var(--amber); }
+    .risk-high { color: var(--red); }
+
+    /* empty state */
+    .empty-state {
+      padding: 60px 24px;
+      text-align: center;
+      color: var(--muted);
+    }
+    .empty-state .icon { font-size: 2.5rem; margin-bottom: 12px; }
+    .empty-state p { font-size: 0.85rem; line-height: 1.6; }
+    .empty-state .hint { font-size: 0.75rem; margin-top: 8px; color: #4b5563; }
+
+    /* ── Error / info banner ──────────────────────────────────── */
+    .banner {
+      padding: 14px 18px;
+      border-radius: var(--radius-sm);
+      font-size: 0.82rem;
+      margin-bottom: 16px;
+    }
+    .banner-err  { background: rgba(239,68,68,.1);  border: 1px solid rgba(239,68,68,.2);  color: #f87171; }
+    .banner-info { background: rgba(79,124,255,.1); border: 1px solid rgba(79,124,255,.2); color: #818cf8; }
+
+    /* ── Toast notifications ──────────────────────────────────── */
+    #toast-container {
+      position: fixed;
+      bottom: 28px;
+      right: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 999;
+    }
+    .toast {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 16px 10px 12px;
+      font-size: 0.8rem;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      max-width: 340px;
+      box-shadow: 0 8px 32px rgba(0,0,0,.6);
+      animation: slideIn 0.25s ease;
+    }
+    .toast.spawned { border-left: 3px solid var(--green); }
+    .toast.skipped { border-left: 3px solid var(--amber); }
+    .toast.error   { border-left: 3px solid var(--red); }
+    .toast-icon { font-size: 1rem; }
+    .toast-body strong { display: block; margin-bottom: 2px; font-size: 0.82rem; }
+    .toast-body span  { color: var(--text2); font-size: 0.75rem; }
+    @keyframes slideIn {
+      from { opacity: 0; transform: translateY(14px); }
+      to   { opacity: 1; transform: translateY(0);    }
+    }
+
+    /* ── Place button bar ─────────────────────────────────────── */
+    .action-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 20px;
+      background: var(--surface2);
+      border-top: 1px solid var(--border);
+    }
+    .selection-info { font-size: 0.78rem; color: var(--muted); }
+    .selection-info strong { color: var(--text); }
+
+    /* ── Positions panel ──────────────────────────────────────── */
+    .positions-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+    .pos-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      transition: border-color 0.15s;
+    }
+    .pos-card.active { border-color: rgba(79,124,255,.3); }
+    .pos-card.pending { border-color: rgba(245,158,11,.25); }
+    .pos-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+    .pos-symbol { font-weight: 700; font-size: 0.95rem; }
+    .pos-status { font-size: 0.65rem; font-weight: 700; padding: 2px 8px; border-radius: 10px; text-transform: uppercase; }
+    .pos-status.active  { background: rgba(34,197,94,.15);  color: var(--green); }
+    .pos-status.pending { background: rgba(245,158,11,.15); color: var(--amber); }
+    .pos-status.closed  { background: var(--surface2);      color: var(--muted); }
+    .pos-row { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 0.76rem; }
+    .pos-row .label { color: var(--muted); }
+    .pos-row .val   { font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; }
+    .pos-pnl { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); text-align: right; }
+    .pos-pnl .pnl-val {
+      font-size: 1.05rem;
+      font-weight: 700;
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .pos-pnl .pnl-val.pos { color: var(--green); }
+    .pos-pnl .pnl-val.neg { color: var(--red); }
+
+    /* ── Loading spinner ──────────────────────────────────────── */
+    .spinner {
+      display: inline-block;
+      width: 16px; height: 16px;
+      border: 2px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ── Responsive ───────────────────────────────────────────── */
+    @media (max-width: 700px) {
+      header { flex-direction: column; gap: 12px; align-items: flex-start; }
+      .logo-sub { display: none; }
+    }
+  </style>
+</head>
+<body>
+
+<!-- ── Header ────────────────────────────────────────────────────────────── -->
+<header>
+  <div class="logo">
+    <div class="logo-icon">📦</div>
+    <div>
+      <div class="logo-text">Darvas Trader</div>
+      <div class="logo-sub">Pre-Market Order Desk</div>
+    </div>
+  </div>
+  <div class="header-right">
+    <span id="mode-badge" class="badge">…</span>
+    <span id="scan-badge" class="badge badge-scan" style="display:none"></span>
+    <span id="clock" class="mono">--:--:--</span>
+    <button class="btn btn-ghost" id="btn-refresh" onclick="loadCandidates()">
+      ↺ Refresh
+    </button>
+  </div>
+</header>
+
+<!-- ── Main wrapper ───────────────────────────────────────────────────────── -->
+<div class="wrapper">
+
+  <!-- KPI strip -->
+  <div class="kpi-row">
+    <div class="kpi">
+      <div class="kpi-label">Eligible Stocks</div>
+      <div class="kpi-value blue" id="kpi-eligible">—</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Selected</div>
+      <div class="kpi-value" id="kpi-selected">0</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Est. Capital</div>
+      <div class="kpi-value amber" id="kpi-capital">—</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Est. Risk</div>
+      <div class="kpi-value" id="kpi-risk">—</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Active Positions</div>
+      <div class="kpi-value green" id="kpi-positions">—</div>
+    </div>
+  </div>
+
+  <!-- Error banner (hidden by default) -->
+  <div id="err-banner" class="banner banner-err" style="display:none"></div>
+
+  <!-- ── Candidates section ───────────────────────────────────────────────── -->
+  <div class="section-head">
+    <div class="section-title">Eligible Candidates (APPROACHING)</div>
+    <div style="display:flex;gap:8px;">
+      <button class="btn btn-ghost" id="btn-select-all" onclick="toggleSelectAll()" style="font-size:0.75rem;padding:6px 12px;">
+        Select All
+      </button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="table-wrap">
+      <table id="candidates-table">
+        <thead>
+          <tr>
+            <th title="Select for order placement">☐</th>
+            <th>Symbol</th>
+            <th>Tier</th>
+            <th>Close ₹</th>
+            <th>Entry ₹</th>
+            <th>SL ₹</th>
+            <th>Dist %</th>
+            <th>Risk/Sh ₹</th>
+            <th>Box Range</th>
+            <th>Auto Qty</th>
+            <th>Qty <span style="color:var(--accent);font-size:0.65rem;">(edit)</span></th>
+            <th>Capital ₹</th>
+            <th>Risk ₹</th>
+          </tr>
+        </thead>
+        <tbody id="candidates-body">
+          <tr>
+            <td colspan="13">
+              <div class="empty-state">
+                <div class="icon"><span class="spinner"></span></div>
+                <p>Loading candidates…</p>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <!-- Action bar -->
+    <div class="action-bar">
+      <div class="selection-info">
+        <strong id="sel-count">0</strong> stock(s) selected —
+        Est. capital: <strong id="sel-capital">₹0</strong> |
+        Est. risk: <strong id="sel-risk">₹0</strong>
+      </div>
+      <button class="btn btn-primary" id="btn-place" disabled onclick="placeOrders()">
+        ⚡ Place Selected Orders
+      </button>
+    </div>
+  </div>
+
+  <!-- ── Live Positions ────────────────────────────────────────────────────── -->
+  <div class="section-head" style="margin-top:36px">
+    <div class="section-title">Open Positions</div>
+    <span style="font-size:0.72rem;color:var(--muted);">Auto-refreshes every 30s</span>
+  </div>
+  <div id="positions-container">
+    <div class="empty-state" style="padding:30px 0;">
+      <p style="color:var(--muted)">No active positions</p>
+    </div>
+  </div>
+
+</div><!-- /wrapper -->
+
+<!-- ── Toast container ────────────────────────────────────────────────────── -->
+<div id="toast-container"></div>
+
+<!-- ── JS App ─────────────────────────────────────────────────────────────── -->
+<script>
+/* ── State ──────────────────────────────────────────────────────────────── */
+let candidates = [];   // raw API data
+let isDryRun   = false;
+
+/* ── Clock ──────────────────────────────────────────────────────────────── */
+function updateClock() {
+  const now = new Date();
+  document.getElementById('clock').textContent =
+    now.toLocaleTimeString('en-IN', { hour12: false });
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+/* ── Fetch + render candidates ─────────────────────────────────────────── */
+async function loadCandidates() {
+  const btn = document.getElementById('btn-refresh');
+  btn.innerHTML = '<span class="spinner"></span> Loading';
+  btn.disabled = true;
+  document.getElementById('err-banner').style.display = 'none';
+
+  try {
+    const res  = await fetch('/api/candidates');
+    const data = await res.json();
+
+    if (!data.ok) {
+      showBanner(data.error || 'Unknown error loading candidates');
+      renderEmpty(`Could not read scan file. <br><span class="hint">${data.error}</span>`);
+      return;
+    }
+
+    candidates  = data.candidates || [];
+    const skipped   = data.skipped   || [];
+    document.getElementById('kpi-eligible').textContent = candidates.length;
+
+    const sf = data.scan_file;
+    const scanBadge = document.getElementById('scan-badge');
+    if (sf) {
+      scanBadge.textContent = sf;
+      scanBadge.style.display = 'inline';
+    }
+
+    if (candidates.length === 0) {
+      renderEmpty(
+        'No APPROACHING stocks within distance limit.<br>' +
+        `<span class="hint">Max dist: ${data.max_dist_pct}% | Skipped: ${skipped.length}</span>`
+      );
+    } else {
+      renderTable(candidates);
+    }
+
+    // Update health / positions KPI concurrently
+    loadPositions();
+
+  } catch (err) {
+    showBanner('Network error: ' + err.message);
+  } finally {
+    btn.innerHTML = '↺ Refresh';
+    btn.disabled = false;
+  }
+}
+
+/* ── Render table ───────────────────────────────────────────────────────── */
+function tierClass(t) {
+  if (!t) return 'tier-none';
+  t = t.toUpperCase();
+  if (t.includes('HOT'))  return 'tier-hot';
+  if (t.includes('WARM')) return 'tier-warm';
+  return 'tier-cool';
+}
+
+function fmt(n, dec=2) {
+  return n == null ? '—' : Number(n).toLocaleString('en-IN', {minimumFractionDigits: dec, maximumFractionDigits: dec});
+}
+
+function renderTable(rows) {
+  const tbody = document.getElementById('candidates-body');
+  tbody.innerHTML = '';
+
+  rows.forEach((c, i) => {
+    const riskPerShare = (c.entry_price - c.sl_price).toFixed(2);
+    const tr = document.createElement('tr');
+    tr.id = `row-${i}`;
+    tr.innerHTML = `
+      <td><div class="cb-wrap">
+        <input type="checkbox" id="chk-${i}" data-idx="${i}" onchange="onCheckChange(${i})">
+      </div></td>
+      <td class="symbol-cell">${c.symbol}</td>
+      <td><span class="tier ${tierClass(c.alert_tier)}">${c.alert_tier || '—'}</span></td>
+      <td class="mono">₹${fmt(c.close)}</td>
+      <td class="mono">₹${fmt(c.entry_price)}</td>
+      <td class="mono" style="color:var(--red)">₹${fmt(c.sl_price)}</td>
+      <td class="mono ${c.dist_pct < 1 ? 'risk-ok' : c.dist_pct < 2 ? 'risk-warn' : ''}">
+        ${fmt(c.dist_pct, 1)}%
+      </td>
+      <td class="mono">₹${fmt(riskPerShare)}</td>
+      <td class="mono" style="font-size:0.72rem;color:var(--muted)">
+        ${fmt(c.box_bottom,0)}–${fmt(c.box_top,0)}
+      </td>
+      <td class="mono" style="color:var(--muted)">${c.auto_qty}</td>
+      <td>
+        <input type="number" class="qty-input" id="qty-${i}"
+          value="${c.qty}" min="1" max="99999"
+          oninput="onQtyChange(${i})"
+          data-idx="${i}">
+      </td>
+      <td class="mono" id="cap-${i}">₹${fmt(c.capital_req, 0)}</td>
+      <td class="mono" id="risk-${i}"
+          style="color:${c.risk_pct > 3 ? 'var(--red)' : c.risk_pct > 2 ? 'var(--amber)' : 'var(--green)'}">
+        ₹${fmt(c.risk_rs, 0)}
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  updateSummary();
+}
+
+function renderEmpty(msg) {
+  document.getElementById('candidates-body').innerHTML = `
+    <tr><td colspan="13">
+      <div class="empty-state">
+        <div class="icon">📭</div>
+        <p>${msg}</p>
+      </div>
+    </td></tr>`;
+  document.getElementById('kpi-eligible').textContent = '0';
+  updateSummary();
+}
+
+/* ── Checkbox / qty interactions ─────────────────────────────────────────── */
+function onCheckChange(i) {
+  const chk = document.getElementById(`chk-${i}`);
+  const row = document.getElementById(`row-${i}`);
+  row.classList.toggle('selected', chk.checked);
+  updateSummary();
+}
+
+function onQtyChange(i) {
+  const qty = parseInt(document.getElementById(`qty-${i}`).value) || 0;
+  const c   = candidates[i];
+  const capNew  = qty * c.entry_price;
+  const riskNew = qty * (c.entry_price - c.sl_price);
+  const riskPct = (riskNew / (candidates[0] ? 500000 : 1)) * 100; // rough pct
+
+  document.getElementById(`cap-${i}`).textContent  = '₹' + fmt(capNew, 0);
+  const riskEl = document.getElementById(`risk-${i}`);
+  riskEl.textContent = '₹' + fmt(riskNew, 0);
+  riskEl.style.color = riskPct > 3 ? 'var(--red)' : riskPct > 2 ? 'var(--amber)' : 'var(--green)';
+
+  updateSummary();
+}
+
+function updateSummary() {
+  const checkboxes = document.querySelectorAll('[id^="chk-"]');
+  let selCount = 0, selCap = 0, selRisk = 0;
+
+  checkboxes.forEach(chk => {
+    if (!chk.checked) return;
+    const i   = parseInt(chk.dataset.idx);
+    const qty = parseInt(document.getElementById(`qty-${i}`)?.value) || 0;
+    const c   = candidates[i];
+    if (!c) return;
+    selCount++;
+    selCap  += qty * c.entry_price;
+    selRisk += qty * (c.entry_price - c.sl_price);
+  });
+
+  document.getElementById('kpi-selected').textContent = selCount;
+  document.getElementById('kpi-capital').textContent  = selCap  > 0 ? '₹' + fmt(selCap, 0)  : '—';
+  document.getElementById('kpi-risk').textContent     = selRisk > 0 ? '₹' + fmt(selRisk, 0) : '—';
+
+  document.getElementById('sel-count').textContent   = selCount;
+  document.getElementById('sel-capital').textContent = '₹' + fmt(selCap, 0);
+  document.getElementById('sel-risk').textContent    = '₹' + fmt(selRisk, 0);
+
+  document.getElementById('btn-place').disabled = selCount === 0;
+}
+
+/* Select-all toggle */
+let allSelected = false;
+function toggleSelectAll() {
+  allSelected = !allSelected;
+  document.querySelectorAll('[id^="chk-"]').forEach(chk => {
+    chk.checked = allSelected;
+    const i = parseInt(chk.dataset.idx);
+    document.getElementById(`row-${i}`)?.classList.toggle('selected', allSelected);
+  });
+  document.getElementById('btn-select-all').textContent = allSelected ? 'Deselect All' : 'Select All';
+  updateSummary();
+}
+
+/* ── Place orders ────────────────────────────────────────────────────────── */
+async function placeOrders() {
+  const btn = document.getElementById('btn-place');
+  btn.disabled  = true;
+  btn.innerHTML = '<span class="spinner"></span> Placing…';
+
+  const payload = [];
+  document.querySelectorAll('[id^="chk-"]').forEach(chk => {
+    if (!chk.checked) return;
+    const i   = parseInt(chk.dataset.idx);
+    const qty = parseInt(document.getElementById(`qty-${i}`)?.value) || candidates[i]?.auto_qty;
+    payload.push({ symbol: candidates[i].symbol, qty });
+  });
+
+  try {
+    const res  = await fetch('/api/place', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify(payload),
+    });
+    const data = await res.json();
+
+    if (!data.ok) {
+      showToast('error', '⚠️', 'Server error', data.error || 'Unknown error');
+    } else {
+      (data.results || []).forEach(r => {
+        const isSpawned = r.status === 'spawned';
+        showToast(
+          isSpawned ? 'spawned' : 'skipped',
+          isSpawned ? '✅' : '⚠️',
+          `${r.symbol} — ${r.status.toUpperCase()}`,
+          isSpawned
+            ? `Entry ₹${fmt(r.entry_price)} | SL ₹${fmt(r.sl_price)} | Qty ${r.qty}${r.dry_run ? ' (dry-run)' : ''}`
+            : 'Skipped — duplicate or max positions reached'
+        );
+      });
+    }
+  } catch (err) {
+    showToast('error', '❌', 'Network error', err.message);
+  } finally {
+    btn.innerHTML = '⚡ Place Selected Orders';
+    btn.disabled  = false;
+    // Reload positions after a short delay
+    setTimeout(loadPositions, 1500);
+  }
+}
+
+/* ── Load positions ──────────────────────────────────────────────────────── */
+async function loadPositions() {
+  try {
+    const res  = await fetch('/api/positions');
+    const data = await res.json();
+    if (!data.ok) return;
+
+    const positions = data.positions || [];
+    const active    = positions.filter(p => p.active || p.status === 'PENDING_OVERNIGHT');
+    document.getElementById('kpi-positions').textContent =
+      `${active.length} / ${data.max_positions}`;
+
+    const container = document.getElementById('positions-container');
+    if (positions.length === 0) {
+      container.innerHTML = '<div class="empty-state" style="padding:30px 0;"><p style="color:var(--muted)">No active positions</p></div>';
+      return;
+    }
+
+    const grid = document.createElement('div');
+    grid.className = 'positions-grid';
+    positions.forEach(p => {
+      const statusClass = p.active ? 'active' : (p.status?.includes('PENDING') ? 'pending' : 'closed');
+      const pnlCls      = (p.pnl || 0) >= 0 ? 'pos' : 'neg';
+      const card = document.createElement('div');
+      card.className = `pos-card ${statusClass}`;
+      card.innerHTML = `
+        <div class="pos-header">
+          <span class="pos-symbol">${p.symbol}</span>
+          <span class="pos-status ${statusClass}">${p.status || (p.active ? 'ACTIVE' : 'CLOSED')}</span>
+        </div>
+        <div class="pos-row"><span class="label">Entry</span><span class="val">₹${fmt(p.entry_price)}</span></div>
+        <div class="pos-row"><span class="label">Stop Loss</span><span class="val" style="color:var(--red)">₹${fmt(p.current_sl)}</span></div>
+        <div class="pos-row"><span class="label">High</span><span class="val">₹${fmt(p.highest_price)}</span></div>
+        <div class="pos-row"><span class="label">Qty</span><span class="val">${p.quantity ?? '—'}</span></div>
+        ${p.entry_time ? `<div class="pos-row"><span class="label">Time</span><span class="val" style="font-size:0.7rem">${p.entry_time.substring(0,16)}</span></div>` : ''}
+        ${p.pnl != null ? `<div class="pos-pnl"><span class="pnl-val ${pnlCls}">₹${fmt(p.pnl, 0)}</span></div>` : ''}
+      `;
+      grid.appendChild(card);
+    });
+    container.innerHTML = '';
+    container.appendChild(grid);
+
+  } catch (_) { /* silent */ }
+}
+
+/* ── Health check → mode badge ───────────────────────────────────────────── */
+async function loadHealth() {
+  try {
+    const res  = await fetch('/api/health');
+    const data = await res.json();
+    isDryRun = data.dry_run;
+    const badge = document.getElementById('mode-badge');
+    if (isDryRun) {
+      badge.textContent = 'DRY RUN';
+      badge.className   = 'badge badge-dry';
+    } else {
+      badge.textContent = 'LIVE';
+      badge.className   = 'badge badge-live';
+    }
+  } catch (_) { /* silent */ }
+}
+
+/* ── Toast ───────────────────────────────────────────────────────────────── */
+function showToast(type, icon, title, body) {
+  const container = document.getElementById('toast-container');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.innerHTML = `<div class="toast-icon">${icon}</div>
+    <div class="toast-body"><strong>${title}</strong><span>${body}</span></div>`;
+  container.appendChild(el);
+  setTimeout(() => el.remove(), 6000);
+}
+
+function showBanner(msg) {
+  const b = document.getElementById('err-banner');
+  b.textContent = '⚠️ ' + msg;
+  b.style.display = 'block';
+}
+
+/* ── Bootstrap ───────────────────────────────────────────────────────────── */
+loadHealth();
+loadCandidates();
+setInterval(loadPositions, 30000);   // refresh positions every 30s
+</script>
+</body>
+</html>

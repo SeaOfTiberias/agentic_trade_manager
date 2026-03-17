@@ -23,14 +23,14 @@ import threading
 from datetime import datetime, time as dtime
 from typing import Optional
 
-from darvas_engine import TradeSignal, OpenPosition, update_trailing_sl
+from darvas_engine import TradeSignal, OpenPosition, update_trailing_sl, _tick_round
 from notifier import (notify_trade_entry, notify_sl_update,
                       notify_sl_hit, notify_error)
 from config import (
     POLL_INTERVAL_MINUTES, MARKET_OPEN, MARKET_CLOSE,
     DEFAULT_PRODUCT_TYPE, TRADE_LOG_FILE, POSITIONS_FILE,
     USE_GTT_FOR_SL, ORDER_FILL_TIMEOUT_MINS, ORDER_POLL_INTERVAL_SECS,
-    LOGS_DIR
+    LOGS_DIR, OFFLINE_ORDER_CUTOFF, STOP_LIMIT_BUFFER_PCT, USE_STOP_LIMIT
 )
 
 # ── Thread-safe file access lock ─────────────────────────────────────────────
@@ -98,6 +98,17 @@ def is_market_open() -> bool:
     return weekday < 5 and open_time <= now <= close_time
 
 
+def is_after_hours() -> bool:
+    """Return True if current time is at or past OFFLINE_ORDER_CUTOFF.
+
+    Used to decide whether to place an offlineOrder (pre-market limit)
+    for APPROACHING stocks rather than a live limit or stop-limit.
+    """
+    now = datetime.now().time()
+    cutoff = dtime(*map(int, OFFLINE_ORDER_CUTOFF.split(":")))
+    return now >= cutoff
+
+
 def seconds_until_market_open() -> int:
     """Return seconds until next market open. Used for smart sleep."""
     now = datetime.now()
@@ -123,37 +134,103 @@ def seconds_until_market_open() -> int:
 
 def place_buy_order(fyers, signal: TradeSignal) -> dict:
     """
-    Place a CNC/delivery LIMIT buy order via Fyers API.
+    Place a CNC/delivery buy order via Fyers API.
+    Supports three placement modes via signal.order_mode:
+
+    - "LIMIT"            : Plain limit at entry_price (existing behaviour).
+    - "STOP_LIMIT"       : Stop-Limit (type 4). Triggered when LTP touches
+                           entry_price; limit ceiling = entry * (1 + STOP_LIMIT_BUFFER_PCT).
+                           Captures the breakout candle without a manual refresh.
+    - "PRE_MARKET_LIMIT" : offlineOrder=True limit placed after hours.
+                           Sits on the exchange overnight and fills at the
+                           next session's open if price is at or above entry.
+
     Returns the Fyers API response dict.
     """
     symbol_fyers = f"NSE:{signal.symbol}-EQ"
-    order_data = {
-        "symbol": symbol_fyers,
-        "qty": signal.quantity,
-        "type": 1,              # 1 = Limit order
-        "side": 1,              # 1 = Buy
-        "productType": DEFAULT_PRODUCT_TYPE,
-        "limitPrice": signal.entry_price,
-        "stopPrice": 0,
-        "validity": "DAY",
-        "disclosedQty": 0,
-        "offlineOrder": False,
-    }
-    print(f"📤 Placing BUY order: {signal.symbol} x{signal.quantity} @ Rs.{signal.entry_price}")
+    mode = getattr(signal, "order_mode", "LIMIT")   # backwards-compat guard
+
+    if mode == "PRE_MARKET_LIMIT":
+        # ── Strategy A: pre-market overnight limit ────────────────────────
+        order_data = {
+            "symbol": symbol_fyers,
+            "qty": signal.quantity,
+            "type": 1,                          # Limit
+            "side": 1,                          # Buy
+            "productType": DEFAULT_PRODUCT_TYPE,
+            "limitPrice": signal.entry_price,
+            "stopPrice": 0,
+            "validity": "DAY",
+            "disclosedQty": 0,
+            "offlineOrder": True,               # ← key: placed after hours
+        }
+        print(f"🌙 PRE-MARKET LIMIT order: {signal.symbol} "
+              f"×{signal.quantity} @ ₹{signal.entry_price} "
+              f"[offlineOrder=True — fills at tomorrow's open]")
+
+    elif mode == "STOP_LIMIT":
+        # ── Strategy B: stop-limit to capture same-day breakout ───────────
+        limit_ceiling = _tick_round(signal.entry_price * (1 + STOP_LIMIT_BUFFER_PCT))
+        order_data = {
+            "symbol": symbol_fyers,
+            "qty": signal.quantity,
+            "type": 4,                          # Stop-Limit
+            "side": 1,                          # Buy
+            "productType": DEFAULT_PRODUCT_TYPE,
+            "limitPrice": limit_ceiling,        # upper ceiling (1.5% above entry)
+            "stopPrice": _tick_round(signal.entry_price),    # trigger = entry, tick-safe
+            "validity": "DAY",
+            "disclosedQty": 0,
+            "offlineOrder": False,
+        }
+        print(f"⚡ STOP-LIMIT order: {signal.symbol} "
+              f"×{signal.quantity} | "
+              f"Stop ₹{signal.entry_price} → Limit ₹{limit_ceiling}")
+
+    else:
+        # ── Plain LIMIT (existing behaviour) ──────────────────────────────
+        order_data = {
+            "symbol": symbol_fyers,
+            "qty": signal.quantity,
+            "type": 1,
+            "side": 1,
+            "productType": DEFAULT_PRODUCT_TYPE,
+            "limitPrice": signal.entry_price,
+            "stopPrice": 0,
+            "validity": "DAY",
+            "disclosedQty": 0,
+            "offlineOrder": False,
+        }
+        print(f"📤 LIMIT order: {signal.symbol} "
+              f"×{signal.quantity} @ ₹{signal.entry_price}")
+
     response = fyers.place_order(data=order_data)
     return response
 
 
 def wait_for_fill(fyers, order_id: str, symbol: str,
-                  timeout_mins: int = ORDER_FILL_TIMEOUT_MINS) -> Optional[float]:
+                  timeout_mins: int = ORDER_FILL_TIMEOUT_MINS,
+                  skip_fill_wait: bool = False) -> Optional[float]:
     """
     Poll Fyers orderbook until the order is filled or timeout.
 
     Fyers order statuses:
       1 = Cancelled, 2 = Traded/Filled, 3 = Transit, 4 = Rejected, 5 = Pending
 
+    skip_fill_wait: When True (used for PRE_MARKET_LIMIT orders), returns the
+      signal's entry_price immediately without polling — the order will fill
+      overnight and position reconciliation at next startup will confirm it.
+
     Returns the actual traded price if filled, None if cancelled/timed out.
     """
+    if skip_fill_wait:
+        # Pre-market order: we cannot poll for fill right now (market is closed).
+        # Return the entry price as an expected fill price; the actual fill
+        # will be confirmed during next-session reconciliation.
+        print(f"🌙 Pre-market order placed for {symbol} (id: {order_id}). "
+              f"Fill will be confirmed at next session's reconciliation.")
+        return None   # Caller handles via reconciliation, not fill-wait
+
     deadline = time.time() + timeout_mins * 60
     print(f"⏳ Waiting up to {timeout_mins} min for {symbol} fill (order: {order_id})...")
     # Give the exchange 10s to settle the order before first poll.
@@ -387,20 +464,30 @@ class TradeAgent:
     def enter_trade(self) -> bool:
         """
         Place entry order → wait for fill confirmation → place SL.
-        Returns True if trade was successfully entered, False otherwise.
+        Returns True if trade was successfully entered (or queued overnight), False on error.
+
+        For PRE_MARKET_LIMIT orders the flow is different:
+          1. Place offlineOrder limit with Fyers (fills at next open)
+          2. Log position as PENDING_OVERNIGHT (no fill-wait, no SL yet)
+          3. Next-session reconciliation promotes it to OPEN and places the GTT SL.
         """
         signal = self.signal
+        mode = getattr(signal, "order_mode", "LIMIT")
         print(f"\n{'='*55}")
-        print(f"  TRADE AGENT STARTING: {signal.symbol}")
+        print(f"  TRADE AGENT STARTING: {signal.symbol} [{mode}]")
         print(f"{'='*55}")
         print(signal)
 
         if self.dry_run:
             order_id = f"DRY_RUN_{signal.symbol}_{int(time.time())}"
             filled_price = signal.entry_price
-            print(f"🧪 DRY RUN — Simulated fill at ₹{filled_price}")
+            if mode == "PRE_MARKET_LIMIT":
+                print(f"🧪 DRY RUN — Pre-market order simulated (offlineOrder=True). "
+                      f"Not waiting for fill.")
+            else:
+                print(f"🧪 DRY RUN — Simulated fill at ₹{filled_price}")
         else:
-            # Step 1: Place limit buy order
+            # Step 1: Place buy order (mode-aware)
             resp = place_buy_order(self.fyers, signal)
             if resp.get("s") != "ok":
                 msg = f"Buy order FAILED for {signal.symbol}: {resp}"
@@ -409,10 +496,44 @@ class TradeAgent:
                 return False
             order_id = resp.get("id", "UNKNOWN")
 
-            # Step 2: WAIT for fill (critical — do NOT skip this)
+            if mode == "PRE_MARKET_LIMIT":
+                # ── Strategy A: offline order placed, do NOT block on fill ──
+                # Save as PENDING_OVERNIGHT; reconciliation at next session open
+                # will detect the fill and transition to OPEN + place GTT SL.
+                from config import DEFAULT_PRODUCT_TYPE
+                self.position = OpenPosition(
+                    symbol=signal.symbol,
+                    exchange=signal.exchange,
+                    entry_price=signal.entry_price,   # expected fill
+                    quantity=signal.quantity,
+                    box_top=signal.box_top,
+                    box_bottom=signal.box_bottom,
+                    initial_sl=signal.initial_sl,
+                    current_sl=signal.initial_sl,
+                    highest_price=signal.entry_price,
+                    product_type=DEFAULT_PRODUCT_TYPE,
+                    entry_time=datetime.now().isoformat(),
+                    fyers_order_id=order_id,
+                    status="PENDING_OVERNIGHT",
+                )
+                log_trade("PENDING_OVERNIGHT", self.position,
+                          f"offlineOrder id: {order_id} | "
+                          f"Entry target: ₹{signal.entry_price} | "
+                          f"SL to be placed after fill confirmation")
+                notify_trade_entry(
+                    signal.symbol, signal.entry_price,
+                    signal.quantity, signal.initial_sl,
+                    signal.entry_price * signal.quantity
+                )
+                print(f"🌙 Pre-market order queued. Agent will resume at next session open.")
+                self.active = False   # Not yet active — awaiting next-session fill
+                return True
+
+            # ── Step 2: WAIT for fill (LIMIT / STOP_LIMIT) ─────────────────
             filled_price = wait_for_fill(self.fyers, order_id, signal.symbol)
             if filled_price is None:
-                msg = f"Order did not fill within {ORDER_FILL_TIMEOUT_MINS} min for {signal.symbol}. Aborted."
+                msg = (f"Order did not fill within {ORDER_FILL_TIMEOUT_MINS} min "
+                       f"for {signal.symbol}. Aborted.")
                 print(f"⚠️ {msg}")
                 notify_error(msg)
                 return False
@@ -460,7 +581,7 @@ class TradeAgent:
         )
         log_trade("ENTRY", self.position,
                   f"Box: {signal.box_bottom}-{signal.box_top} | "
-                  f"GTT_SL: {USE_GTT_FOR_SL} | "
+                  f"Mode: {mode} | GTT_SL: {USE_GTT_FOR_SL} | "
                   f"SL_ID: {self.position.sl_order_id}")
         self.active = True
         print(f"✅ Trade entered. Fill: ₹{filled_price:.2f} | SL: ₹{self.position.current_sl:.2f}")

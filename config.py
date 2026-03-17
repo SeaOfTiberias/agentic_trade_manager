@@ -35,6 +35,24 @@ ORDER_FILL_TIMEOUT_MINS = 15
 # How often to poll order status when waiting for fill (seconds)
 ORDER_POLL_INTERVAL_SECS = 30
 
+# --- Order Placement Strategy (A+B) ---
+# After this wall-clock time (HH:MM), orders are placed with offlineOrder=True
+# so they sit on the exchange and fill at the next day's open.
+# Set to market close time ("15:30") to never pre-place, or a few mins after
+# ("15:35") to give GTT/SL logic time to complete before we pre-place.
+OFFLINE_ORDER_CUTOFF = "15:35"
+
+# For Stop-Limit orders (same-day breakout capture):
+# The LIMIT leg is placed this % ABOVE the entry trigger.
+# Example: entry=2147, STOP_LIMIT_BUFFER_PCT=0.015 → limit ceiling=2179.
+# Prevents the order sitting open at too high a price if the move stalls.
+STOP_LIMIT_BUFFER_PCT = float(os.environ.get("STOP_LIMIT_BUFFER_PCT", 0.015))
+
+# When True, intraday breakout signals use a Stop-Limit order (type 4)
+# instead of a plain Limit. This captures the breakout candle itself
+# rather than waiting for a pullback to the entry level.
+USE_STOP_LIMIT = os.environ.get("USE_STOP_LIMIT", "true").lower() == "true"
+
 # --- Monitoring ---
 POLL_INTERVAL_MINUTES = 15      # Check positions every 15 mins
 MARKET_OPEN = "09:15"
@@ -57,6 +75,22 @@ WHATSAPP_API_KEY = os.environ.get("WHATSAPP_API_KEY", "YOUR_CALLMEBOT_KEY")
 TRADE_LOG_FILE = "trade_journal.csv"
 POSITIONS_FILE = "open_positions.json"
 LOGS_DIR = "logs"
+
+# --- DarvasTrader Scanner Integration ---
+# Directory where darvas_trader writes its scan CSV files.
+# Files are named: darvas_scan_YYYYMMDD_HHMM.csv
+# The premarket pass will automatically pick the most recent file.
+# Set via env var to keep this working across different machines.
+DARVAS_SCAN_DIR = os.environ.get(
+    "DARVAS_SCAN_DIR",
+    r"D:\Exodus1414_staging\DarvasTrader\scanner"
+)
+
+# Maximum distance-to-ceiling (%) for pre-market order placement.
+# Stocks further away than this are skipped — too far to realistically gap up
+# through the ceiling by next open. Default: 3.0%
+# Override via env: PREMARKET_MAX_DIST_PCT=2.5
+PREMARKET_MAX_DIST_PCT = float(os.environ.get("PREMARKET_MAX_DIST_PCT", "3.0"))
 
 # --- Product Type ---
 # CNC = Delivery (swing trades), INTRADAY = same-day

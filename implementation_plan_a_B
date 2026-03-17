@@ -1,0 +1,145 @@
+# Combined A+B Order Placement Strategy
+
+## Problem
+
+Stocks on the watchlist (status `APPROACHING`) are breaking out gap-up before a limit
+order can be placed on the breakout day. Example: GLENMARK entry ₹2147 — stock opened
+above that and never returned, leaving our 15-minute limit window empty.
+
+**Root cause:** The system is purely *reactive* — it places a limit order only *after*
+the price has already crossed the entry trigger.
+
+## Solution: Two Complementary Modes
+
+| Mode | When | Fyers Order Type | Use case |
+|------|------|------------------|----------|
+| **A — Pre-market Limit** | After 3:30 PM, using `offlineOrder=True` | Type 1 (Limit) | Stock is `APPROACHING` (within 2% of box top). Pre-position for gap-up open. |
+| **B — Stop-Limit** | During market hours, same-day breakout | Type 4 (Stop-Limit) | Breakout detected intraday; catches the candle that crosses the trigger without chasing |
+
+> [!IMPORTANT]
+> **Mode A** requires the orchestrator to be running (or invoked) after 3:30 PM so it can
+> place next-day orders. Mode B is the fallback for stocks that weren't on the watchlist
+> the prior evening.
+
+---
+
+## Proposed Changes
+
+### config.py
+
+#### [MODIFY] [config.py](file:///d:/Exodus1414_staging/agentic_trade_manager/config.py)
+
+Add three new constants in the `Order Management` section:
+
+```python
+# After this time (HH:MM), offlineOrder=True is used for pre-market placement
+OFFLINE_ORDER_CUTOFF = "15:30"   
+
+# For stop-limit orders: limit leg = entry * (1 + this). Caps chase risk.
+STOP_LIMIT_BUFFER_PCT = 0.015    # 1.5% above entry trigger
+
+# When True, same-day breakout signals use Stop-Limit (type 4) instead of plain Limit
+USE_STOP_LIMIT = True
+```
+
+---
+
+### darvas_engine.py
+
+#### [MODIFY] [darvas_engine.py](file:///d:/Exodus1414_staging/agentic_trade_manager/darvas_engine.py)
+
+Add an `order_mode` field to the [TradeSignal](file:///d:/Exodus1414_staging/agentic_trade_manager/darvas_engine.py#42-79) dataclass. Defaults to `"LIMIT"` for
+backward compatibility. The orchestrator/agent sets this before spawning.
+
+```python
+order_mode: str = "LIMIT"
+# Values: "LIMIT" | "STOP_LIMIT" | "PRE_MARKET_LIMIT"
+```
+
+---
+
+### trade_agent.py
+
+#### [MODIFY] [trade_agent.py](file:///d:/Exodus1414_staging/agentic_trade_manager/trade_agent.py)
+
+**1. Add `_is_after_hours()` helper** (uses `OFFLINE_ORDER_CUTOFF` from config).
+
+**2. Refactor [place_buy_order()](file:///d:/Exodus1414_staging/agentic_trade_manager/trade_agent.py#124-145)** into three paths based on `signal.order_mode`:
+
+| Mode | Fyers `type` | `stopPrice` | `limitPrice` | `offlineOrder` |
+|------|-------------|-------------|--------------|---------------|
+| `LIMIT` | 1 | 0 | `entry_price` | False |
+| `STOP_LIMIT` | 4 | `entry_price` | `entry * (1 + STOP_LIMIT_BUFFER_PCT)` | False |
+| `PRE_MARKET_LIMIT` | 1 | 0 | `entry_price` | **True** |
+
+**3. Update [wait_for_fill()](file:///d:/Exodus1414_staging/agentic_trade_manager/trade_agent.py#147-195)** — for `PRE_MARKET_LIMIT`, extend the timeout so it
+survives overnight (set to next market open + 30 min). In practice, a separate check at
+open works better; add a `skip_fill_wait=True` parameter for pre-market orders since the
+fill will happen hours later.
+
+---
+
+### orchestrator.py
+
+#### [MODIFY] [orchestrator.py](file:///d:/Exodus1414_staging/agentic_trade_manager/orchestrator.py)
+
+**1. Routing logic in [poll_scanner()](file:///d:/Exodus1414_staging/agentic_trade_manager/orchestrator.py#226-280) / signal intake:**
+
+```
+if signal.signal_type == "APPROACHING" and is_after_hours():
+    signal.order_mode = "PRE_MARKET_LIMIT"
+elif signal.signal_type == "BREAKOUT" and USE_STOP_LIMIT:
+    signal.order_mode = "STOP_LIMIT"
+else:
+    signal.order_mode = "LIMIT"   # existing behaviour
+```
+
+**2. Add `--premarket` CLI flag** so the orchestrator can be invoked purely to place
+overnight limit orders from the watchlist (e.g., scheduled at 16:00 via Task Scheduler):
+
+```
+python orchestrator.py --premarket
+```
+
+This reads `scanner_signals.json`, filters `APPROACHING` signals, places `offlineOrder`
+limits for each, and exits. No continuous loop required.
+
+---
+
+## Verification Plan
+
+### Automated (Dry Run)
+
+No unit tests exist in the repo. We will add a quick smoke-test script as
+`test_order_modes.py` in the project root:
+
+```
+python test_order_modes.py
+```
+
+This script will:
+1. Build a mock [TradeSignal](file:///d:/Exodus1414_staging/agentic_trade_manager/darvas_engine.py#42-79) with `order_mode="PRE_MARKET_LIMIT"` and call [place_buy_order()](file:///d:/Exodus1414_staging/agentic_trade_manager/trade_agent.py#124-145) in **dry-run mode**, asserting the printed payload shows `offlineOrder=True` and `type=1`.
+2. Build a signal with `order_mode="STOP_LIMIT"` and assert payload shows `type=4`, `stopPrice=entry`, `limitPrice=entry*1.015`.
+3. Build a signal with `order_mode="LIMIT"` and assert the existing payload is unchanged.
+
+All three assertions run without touching the Fyers API.
+
+### Manual Console Verification
+
+After the code changes, the user can run:
+
+```
+python orchestrator.py --dry-run --premarket
+```
+
+And look for log output like:
+
+```
+📤 PRE-MARKET LIMIT order: GLENMARK × 46 @ ₹2147.0 [offlineOrder=True]
+```
+
+and for same-day breakouts:
+
+```
+📤 STOP-LIMIT order: GLENMARK × 46 | Stop ₹2147.0 → Limit ₹2179.2
+```

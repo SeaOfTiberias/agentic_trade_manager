@@ -1,0 +1,23 @@
+# ── Core Trading ──────────────────────────────────────────────
+fyers-apiv3>=3.0.0          # Fyers API v3 (CNC + GTT support)
+pandas>=2.0.0               # Price data manipulation
+numpy>=1.24.0               # Numerical calculations
+requests>=2.31.0            # HTTP requests (WhatsApp notifications)
+
+# ── Phase 1: SaaS API (optional, install when ready) ──────────
+# Uncomment these when you run --saas mode:
+# fastapi>=0.111.0
+# uvicorn[standard]>=0.29.0
+# pydantic>=2.0.0
+
+# ── Web UI (pre-market order desk) ────────────────────────────
+flask>=3.0.0               # Lightweight HTTP server for the browser UI
+flask-cors>=4.0.0          # CORS headers for same-origin API calls
+
+# ── Phase 2: Database (optional, for multi-tenant) ────────────
+# sqlalchemy>=2.0.0
+# alembic>=1.13.0
+# psycopg2-binary>=2.9.0    # PostgreSQL driver
+
+# ── Utilities ─────────────────────────────────────────────────
+python-dotenv>=1.0.0        # Load .env file for local dev

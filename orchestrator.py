@@ -19,17 +19,24 @@ Usage:
 import threading
 import time
 import json
+import csv
+import glob
 import argparse
 import os
 from datetime import datetime
 
 from fyers_auth import get_fyers_client
-from darvas_engine import create_manual_signal, DarvasBox, generate_signal
-from trade_agent import TradeAgent, load_positions, save_positions
+from darvas_engine import create_manual_signal, DarvasBox, generate_signal, _tick_round
+from trade_agent import (
+    TradeAgent, load_positions, save_positions,
+    is_after_hours
+)
 from notifier import send_whatsapp, notify_new_signal, notify_error
 from license_client import check_license
-from config import (MAX_OPEN_POSITIONS, TOTAL_CAPITAL,
-                    POLL_INTERVAL_MINUTES, SAAS_MODE, API_HOST, API_PORT)
+from config import (MAX_OPEN_POSITIONS, TOTAL_CAPITAL, MAX_RISK_PER_TRADE,
+                    MAX_CAPITAL_PER_TRADE, BREAKOUT_BUFFER_PCT,
+                    POLL_INTERVAL_MINUTES, SAAS_MODE, API_HOST, API_PORT,
+                    USE_STOP_LIMIT, DARVAS_SCAN_DIR, PREMARKET_MAX_DIST_PCT)
 
 # File your Python scanner writes signals to (for --auto mode)
 SCANNER_OUTPUT_FILE = "scanner_signals.json"
@@ -221,15 +228,123 @@ def resume_saved_positions(fyers, dry_run: bool) -> int:
     return resumed
 
 
+# ── DarvasTrader Scanner CSV Integration ─────────────────────────────────────
+
+def find_latest_scan(scan_dir: str = DARVAS_SCAN_DIR) -> str | None:
+    """Return the path of the most recently written darvas_scan_*.csv file.
+
+    DarvasTrader names files:  darvas_scan_YYYYMMDD_HHMM.csv
+    Alphabetical sort == chronological order (ISO date prefix).
+    Returns None if directory doesn't exist or has no matching files.
+    """
+    if not os.path.isdir(scan_dir):
+        return None
+    pattern = os.path.join(scan_dir, "darvas_scan_*.csv")
+    matches = sorted(glob.glob(pattern))
+    return matches[-1] if matches else None
+
+
+def signal_from_scan_row(row: dict, exchange: str = "NSE"):
+    """Convert one row from a darvas_scan CSV into a TradeSignal.
+
+    Column mapping (darvas_trader -> TradeSignal):
+      box_ceiling -> box_top & entry_price (ceiling * 1.002, 0.2% buffer)
+      box_floor   -> box_bottom
+      sl_price    -> initial_sl  (scanner already applied its buffer)
+      close       -> current_price
+      status      -> signal_type (APPROACHING / FRESH BREAKOUT)
+
+    Quantity is computed from current config risk settings.
+    Returns None if the row is malformed or quantity works out to zero.
+    """
+    from config import MAX_BREAKOUT_EXTENSION_PCT, TRAIL_PCT
+    from darvas_engine import TradeSignal
+
+    try:
+        symbol      = row["symbol"].strip().upper()
+        status_raw  = row["status"].strip().upper()
+        close       = float(row["close"])
+        box_ceiling = float(row["box_ceiling"])
+        box_floor   = float(row["box_floor"])
+        sl_price    = float(row["sl_price"])
+    except (KeyError, ValueError) as e:
+        print(f"  [scan_row] Bad data in row {row.get('symbol', '?')}: {e}")
+        return None
+
+    # Entry = 0.2% above ceiling (same formula as darvas_engine)
+    entry_price    = _tick_round(box_ceiling * (1 + BREAKOUT_BUFFER_PCT))
+    risk_per_share = entry_price - sl_price
+    if risk_per_share <= 0:
+        print(f"  [{symbol}] SL >= entry. Skipping.")
+        return None
+
+    # Extension guard: stock already ran more than MAX_BREAKOUT_EXTENSION_PCT above entry
+    if close > entry_price:
+        ext = (close - entry_price) / entry_price
+        if ext > MAX_BREAKOUT_EXTENSION_PCT:
+            print(f"  [{symbol}] Rs.{close:.1f} is {ext*100:.1f}% above entry "
+                  f"Rs.{entry_price} -- extended, skipping.")
+            return None
+
+    # 2% risk rule, capped at max capital per trade
+    max_risk_rs  = TOTAL_CAPITAL * MAX_RISK_PER_TRADE
+    quantity     = int(max_risk_rs / risk_per_share)
+    capital_req  = quantity * entry_price
+    max_capital  = TOTAL_CAPITAL * MAX_CAPITAL_PER_TRADE
+    if capital_req > max_capital:
+        quantity    = int(max_capital / entry_price)
+        capital_req = quantity * entry_price
+    if quantity <= 0:
+        print(f"  [{symbol}] Qty rounds to 0. Skipping.")
+        return None
+
+    actual_risk = quantity * risk_per_share
+    trail_sl    = _tick_round(entry_price * (1 - TRAIL_PCT))
+    signal_type = "BREAKOUT" if "BREAKOUT" in status_raw else "APPROACHING"
+
+    return TradeSignal(
+        symbol           = symbol,
+        exchange         = exchange,
+        signal_type      = signal_type,
+        current_price    = close,
+        box_top          = box_ceiling,
+        box_bottom       = box_floor,
+        entry_price      = entry_price,
+        initial_sl       = _tick_round(sl_price),  # round to valid tick (0.5 default)
+        quantity         = quantity,
+        capital_required = capital_req,
+        risk_amount      = actual_risk,
+        risk_pct         = round((actual_risk / TOTAL_CAPITAL) * 100, 2),
+        trail_sl         = trail_sl,
+        order_mode       = "LIMIT",         # caller overrides for pre-market
+    )
+
+
 # ── Scanner File Poller (Auto Mode) ─────────────────────────────────────────
+
+def _assign_order_mode(signal, is_approaching: bool) -> None:
+    """Set signal.order_mode based on signal type and time of day.
+
+    Routing table:
+      APPROACHING + after hours  → PRE_MARKET_LIMIT  (Strategy A)
+      BREAKOUT   + USE_STOP_LIMIT → STOP_LIMIT        (Strategy B)
+      anything else               → LIMIT             (existing)
+    """
+    if is_approaching and is_after_hours():
+        signal.order_mode = "PRE_MARKET_LIMIT"
+    elif not is_approaching and USE_STOP_LIMIT:
+        signal.order_mode = "STOP_LIMIT"
+    else:
+        signal.order_mode = "LIMIT"
+
 
 def poll_scanner(fyers, dry_run: bool, seen_signals: set):
     """
     Poll scanner_signals.json for new signals.
     Your Python scanner should write to this file periodically.
-    
+
     Signal format:
-    [{"symbol": "SUNDARMFIN", "exchange": "NSE", 
+    [{"symbol": "SUNDARMFIN", "exchange": "NSE",
       "box_top": 5536, "box_bottom": 5133, "current_price": 5560}]
     """
     if not os.path.exists(SCANNER_OUTPUT_FILE):
@@ -268,15 +383,151 @@ def poll_scanner(fyers, dry_run: bool, seen_signals: set):
             )
 
             if signal:
+                # ── Route to correct order mode (A+B strategy) ──────────────
+                is_approaching = (signal.signal_type == "APPROACHING")
+                _assign_order_mode(signal, is_approaching)
+                print(f"   Order mode: {signal.order_mode}")
                 seen_signals.add(key)
                 spawn_agent(fyers, signal, dry_run=dry_run)
             else:
-                print(f"  ❌ Signal invalid for {symbol} — check box levels.")
+                print(f"  Signal invalid for {symbol} -- check box levels.")
 
     except json.JSONDecodeError as e:
-        print(f"⚠️ scanner_signals.json parse error: {e}")
+        print(f"scanner_signals.json parse error: {e}")
     except Exception as e:
-        print(f"⚠️ Scanner poll error: {e}")
+        print(f"Scanner poll error: {e}")
+
+
+# ── Pre-market Pass: place overnight orders for APPROACHING stocks ────────────
+
+def run_premarket_pass(fyers, dry_run: bool):
+    """
+    One-shot pass run after market close (e.g. via Task Scheduler at 16:00).
+
+    SOURCE PRIORITY:
+      1. Latest darvas_scan_*.csv from DARVAS_SCAN_DIR  <- preferred
+         Box levels, entry and SL are read directly -- no recalculation.
+      2. scanner_signals.json (fallback, existing behaviour)
+
+    Only APPROACHING stocks are acted on; FRESH BREAKOUT rows are skipped
+    (stock already moved -- wait for the next box to form).
+
+    Usage:
+        python orchestrator.py --premarket [--dry-run]
+    """
+    print(f"\n{'='*65}")
+    print(f"  PRE-MARKET PASS -- {datetime.now().strftime('%d-%b-%Y %H:%M')}")
+    if dry_run:
+        print("  DRY RUN -- No real orders will be placed")
+    print(f"{'='*65}")
+
+    placed  = 0
+    skipped = 0
+
+    # ── Source 1: DarvasTrader scanner CSV ───────────────────────────────────
+    scan_file = find_latest_scan()
+    if scan_file:
+        print(f"\n  Source : {os.path.basename(scan_file)}")
+        print(f"  Dir    : {os.path.dirname(scan_file)}\n")
+
+        try:
+            with open(scan_file, newline="", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                rows = list(reader)
+        except Exception as e:
+            print(f"  Could not read scan file: {e}")
+            rows = []
+
+        for row in rows:
+            symbol     = row.get("symbol", "").strip().upper()
+            status     = row.get("status", "").strip().upper()
+            alert_tier = row.get("alert_tier", "").strip().upper()
+
+            # Only pre-place orders for APPROACHING stocks
+            if "APPROACHING" not in status:
+                print(f"  [{symbol:15}] status={status} -- skip (not APPROACHING)")
+                skipped += 1
+                continue
+
+            # Distance-to-ceiling filter: skip if stock is too far from ceiling
+            try:
+                dist = float(row.get("dist_to_ceil", 0))
+            except (ValueError, TypeError):
+                dist = 0.0
+            if dist > PREMARKET_MAX_DIST_PCT:
+                print(f"  [{symbol:15}] dist={dist:.1f}% > {PREMARKET_MAX_DIST_PCT}% limit -- skip")
+                skipped += 1
+                continue
+
+            signal = signal_from_scan_row(row)
+            if not signal:
+                skipped += 1
+                continue
+
+            # Print a mini order card before placing
+            tier_tag = f"[{alert_tier}]" if alert_tier else ""
+            print(f"  [{symbol:15}] {tier_tag:6} "
+                  f"Entry Rs.{signal.entry_price:.1f} | "
+                  f"SL Rs.{signal.initial_sl:.1f} | "
+                  f"Qty {signal.quantity}")
+
+            signal.order_mode = "PRE_MARKET_LIMIT"
+            spawned = spawn_agent(fyers, signal, dry_run=dry_run)
+            if spawned:
+                placed += 1
+            else:
+                skipped += 1
+
+    # ── Source 2: scanner_signals.json (fallback) ─────────────────────────────
+    else:
+        print(f"  No darvas_scan_*.csv found in {DARVAS_SCAN_DIR}.")
+        print(f"  Falling back to {SCANNER_OUTPUT_FILE}...")
+
+        if not os.path.exists(SCANNER_OUTPUT_FILE):
+            print(f"  {SCANNER_OUTPUT_FILE} also not found. Nothing to do.")
+            return
+
+        try:
+            with open(SCANNER_OUTPUT_FILE, "r") as f:
+                scanner_output = json.load(f)
+        except Exception as e:
+            print(f"  Could not read {SCANNER_OUTPUT_FILE}: {e}")
+            return
+
+        for item in scanner_output:
+            symbol        = item.get("symbol", "").upper()
+            box_top       = item.get("box_top")
+            box_bottom    = item.get("box_bottom")
+            current_price = item.get("current_price")
+
+            if not all([symbol, box_top, box_bottom, current_price]):
+                print(f"  Malformed item, skipping: {item}")
+                skipped += 1
+                continue
+
+            signal = create_manual_signal(
+                symbol=symbol,
+                exchange=item.get("exchange", "NSE"),
+                box_top=float(box_top),
+                box_bottom=float(box_bottom),
+                current_price=float(current_price)
+            )
+            if not signal or signal.signal_type != "APPROACHING":
+                skipped += 1
+                continue
+
+            signal.order_mode = "PRE_MARKET_LIMIT"
+            spawned = spawn_agent(fyers, signal, dry_run=dry_run)
+            if spawned:
+                placed += 1
+            else:
+                skipped += 1
+
+    time.sleep(2)  # Let threads log before printing summary
+    print(f"\n  Pre-market pass complete: {placed} order(s) queued, {skipped} skipped.")
+    send_whatsapp(f"Pre-market pass: {placed} overnight limit order(s) placed | "
+                  f"{'DRY RUN' if dry_run else 'LIVE'}")
+
 
 
 # ── Manual Input Mode ────────────────────────────────────────────────────────
@@ -464,6 +715,8 @@ def main():
     parser = argparse.ArgumentParser(description="Darvas Box Trade Orchestrator")
     parser.add_argument("--auto", action="store_true",
                         help="Auto mode: poll scanner_signals.json")
+    parser.add_argument("--premarket", action="store_true",
+                        help="Pre-market pass: place overnight limit orders for APPROACHING stocks")
     parser.add_argument("--dry-run", action="store_true",
                         help="Simulate trades without placing real orders")
     parser.add_argument("--saas", action="store_true",
@@ -504,6 +757,10 @@ def main():
     # Step 3: Start in chosen mode
     if args.saas or SAAS_MODE:
         start_api_server(fyers, args.dry_run)
+
+    elif args.premarket:
+        # ── One-shot post-close pass: pre-place overnight limit orders ───────
+        run_premarket_pass(fyers, args.dry_run)
 
     elif args.auto:
         seen_signals = set()
